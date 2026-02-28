@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""简单的键鼠共享协议 - 基于 JSON 的消息格式"""
+"""键鼠共享协议 - 基于 JSON 的消息格式"""
 
 import json
 import struct
@@ -9,9 +9,12 @@ import struct
 MSG_MOUSE_MOVE = "mouse_move"
 MSG_MOUSE_CLICK = "mouse_click"
 MSG_MOUSE_SCROLL = "mouse_scroll"
+MSG_MOUSE_POSITION = "mouse_position"  # 客户端上报鼠标位置（用于扩展屏边缘检测）
+MSG_WARP_MOUSE = "warp_mouse"  # 服务端指令：客户端将鼠标移动到指定位置
 MSG_KEY_PRESS = "key_press"
 MSG_KEY_RELEASE = "key_release"
 MSG_CLIPBOARD = "clipboard"
+MSG_SCREEN_INFO = "screen_info"  # 屏幕尺寸信息交换
 MSG_PING = "ping"
 MSG_PONG = "pong"
 MSG_HELLO = "hello"
@@ -37,12 +40,11 @@ def decode_message(data: bytes) -> tuple[str, dict] | None:
 
 def read_message(stream) -> tuple[str, dict] | None:
     """从流中读取一条完整消息"""
-    # 读取 4 字节长度
     header = stream.read(4)
     if len(header) < 4:
         return None
     length = struct.unpack(">I", header)[0]
-    if length > 1024 * 1024:  # 1MB 限制
+    if length > 1024 * 1024:
         return None
     body = stream.read(length)
     if len(body) < length:

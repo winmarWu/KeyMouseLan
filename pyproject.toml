@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keymouse-lan"
+version = "0.2.0"
+description = "局域网键鼠共享 - 扩展屏模式"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = ["pynput>=1.7.6"]
+
+[project.scripts]
+keymouse = "keymouse.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["keymouse*"]

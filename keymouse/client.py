@@ -1,52 +1,39 @@
 # -*- coding: utf-8 -*-
-"""客户端 - 接收服务端发来的键鼠事件并模拟输入"""
+"""客户端 - 接收服务端键鼠事件并模拟，上报鼠标位置用于扩展屏切换"""
 
 import socket
 import threading
-import sys
 from pynput.mouse import Button, Controller as MouseController
 from pynput.keyboard import Key, Controller as KeyboardController
 
-# 添加项目根目录
-sys.path.insert(0, ".")
+from .protocol import (
+    encode_message, read_message,
+    MSG_MOUSE_MOVE, MSG_MOUSE_CLICK, MSG_MOUSE_SCROLL,
+    MSG_KEY_PRESS, MSG_KEY_RELEASE,
+    MSG_WARP_MOUSE, MSG_SCREEN_INFO, MSG_MOUSE_POSITION, MSG_PING, MSG_PONG,
+)
+from .screen import get_screen_size
 
-from src.protocol import encode_message, read_message, MSG_MOUSE_MOVE, MSG_MOUSE_CLICK, MSG_MOUSE_SCROLL
-from src.protocol import MSG_KEY_PRESS, MSG_KEY_RELEASE, MSG_CLIPBOARD, MSG_PING, MSG_PONG
 
+EDGE_THRESHOLD = 8
 
-# 虚拟键码到 pynput Key 的映射（常见键）
 VK_TO_KEY = {
-    0x10: Key.shift,
-    0x11: Key.ctrl,
-    0x12: Key.alt,
-    0x1B: Key.esc,
-    0x0D: Key.enter,
-    0x09: Key.tab,
-    0x08: Key.backspace,
-    0x20: " ",  # space
-    0x21: Key.page_up,
-    0x22: Key.page_down,
-    0x23: Key.end,
-    0x24: Key.home,
-    0x25: Key.left,
-    0x26: Key.up,
-    0x27: Key.right,
-    0x28: Key.down,
-    0x2D: Key.insert,
-    0x2E: Key.delete,
+    0x10: Key.shift, 0x11: Key.ctrl, 0x12: Key.alt,
+    0x1B: Key.esc, 0x0D: Key.enter, 0x09: Key.tab,
+    0x08: Key.backspace, 0x20: " ",
+    0x21: Key.page_up, 0x22: Key.page_down, 0x23: Key.end, 0x24: Key.home,
+    0x25: Key.left, 0x26: Key.up, 0x27: Key.right, 0x28: Key.down,
+    0x2D: Key.insert, 0x2E: Key.delete,
 }
 
 
 def vk_to_key(vk: int) -> Key | str | None:
-    """将虚拟键码转换为 pynput 的 Key 或字符"""
     if vk in VK_TO_KEY:
         return VK_TO_KEY[vk]
-    # 可打印字符 0x20-0x7E
     if 0x20 <= vk <= 0x7E:
         return chr(vk)
-    # 功能键 F1-F12
     if 0x70 <= vk <= 0x7B:
-        return getattr(Key, f"f{vk - 0x6F}")
+        return getattr(Key, f"f{vk - 0x6F}", None)
     return None
 
 
@@ -59,13 +46,22 @@ class KVMClient:
         self._running = False
         self._sock = None
 
+    def _send(self, data: bytes):
+        if self._sock:
+            try:
+                self._sock.sendall(data)
+            except Exception:
+                pass
+
     def _handle_message(self, msg_type: str, payload: dict):
-        """处理收到的消息"""
         try:
             if msg_type == MSG_MOUSE_MOVE:
-                dx = payload.get("dx", 0)
-                dy = payload.get("dy", 0)
+                dx, dy = payload.get("dx", 0), payload.get("dy", 0)
                 self.mouse.move(dx, dy)
+                # 上报位置（用于扩展屏左边缘检测）
+                x, y = self.mouse.position
+                if x < EDGE_THRESHOLD:
+                    self._send(encode_message(MSG_MOUSE_POSITION, {"x": x, "y": y}))
 
             elif msg_type == MSG_MOUSE_CLICK:
                 x, y = payload.get("x", 0), payload.get("y", 0)
@@ -79,48 +75,35 @@ class KVMClient:
                     self.mouse.release(button)
 
             elif msg_type == MSG_MOUSE_SCROLL:
-                dx = payload.get("dx", 0)
-                dy = payload.get("dy", 0)
-                self.mouse.scroll(dx, dy)
+                self.mouse.scroll(payload.get("dx", 0), payload.get("dy", 0))
+
+            elif msg_type == MSG_WARP_MOUSE:
+                x, y = payload.get("x", 0), payload.get("y", 0)
+                self.mouse.position = (x, y)
+                self._send(encode_message(MSG_MOUSE_POSITION, {"x": x, "y": y}))
 
             elif msg_type == MSG_KEY_PRESS:
-                vk = payload.get("vk")
-                char = payload.get("char")
-                # 优先使用 char（保留大小写等），否则用 vk
-                key = None
-                if char is not None and len(str(char)) == 1:
-                    key = char
-                elif vk is not None:
-                    key = vk_to_key(vk)
+                vk, char = payload.get("vk"), payload.get("char")
+                key = char if (char and len(str(char)) == 1) else vk_to_key(vk) if vk is not None else None
                 if key is not None:
                     self.keyboard.press(key)
 
             elif msg_type == MSG_KEY_RELEASE:
-                vk = payload.get("vk")
-                char = payload.get("char")
-                key = None
-                if char is not None and len(str(char)) == 1:
-                    key = char
-                elif vk is not None:
-                    key = vk_to_key(vk)
+                vk, char = payload.get("vk"), payload.get("char")
+                key = char if (char and len(str(char)) == 1) else vk_to_key(vk) if vk is not None else None
                 if key is not None:
                     self.keyboard.release(key)
 
-            elif msg_type == MSG_CLIPBOARD:
-                try:
-                    import pyperclip
-                    pyperclip.copy(payload.get("text", ""))
-                except ImportError:
-                    pass
+            elif msg_type == MSG_SCREEN_INFO:
+                # 服务端发来屏幕信息，客户端回复自己的
+                pass
 
             elif msg_type == MSG_PING:
-                if self._sock:
-                    self._sock.sendall(encode_message(MSG_PONG, {}))
+                self._send(encode_message(MSG_PONG, {}))
         except Exception as e:
             print(f"[Client] 处理消息错误: {e}")
 
     def _recv_loop(self):
-        """接收消息循环"""
         stream = self._sock.makefile("rb")
         while self._running and self._sock:
             try:
@@ -136,11 +119,13 @@ class KVMClient:
                 break
 
     def connect(self) -> bool:
-        """连接到服务端"""
         try:
             self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self._sock.connect((self.host, self.port))
             self._running = True
+            # 发送客户端屏幕信息
+            w, h = get_screen_size()
+            self._send(encode_message(MSG_SCREEN_INFO, {"width": w, "height": h}))
             t = threading.Thread(target=self._recv_loop, daemon=True)
             t.start()
             print(f"[Client] 已连接到 {self.host}:{self.port}")
@@ -150,7 +135,6 @@ class KVMClient:
             return False
 
     def stop(self):
-        """停止客户端"""
         self._running = False
         if self._sock:
             try:
